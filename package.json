@@ -1,6 +1,6 @@
 {
   "name": "obsidian-vlm-vision",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Local-first Obsidian plugin for analyzing images with local Vision-Language Models.",
   "main": "main.js",
   "scripts": {

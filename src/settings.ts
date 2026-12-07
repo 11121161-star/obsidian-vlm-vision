@@ -2,6 +2,8 @@ import { App, Notice, PluginSettingTab, Setting } from "obsidian";
 import type LocalVLMVisionPlugin from "./main";
 import { fetchModels } from "./vlm-client";
 
+export type DefaultPlacement = "tab" | "sidebar" | "window";
+
 export interface VLMVisionSettings {
   baseUrl: string;
   model: string;
@@ -9,6 +11,7 @@ export interface VLMVisionSettings {
   maxImagePx: number;
   logNotePath: string;
   attachmentsFolder: string;
+  defaultPlacement: DefaultPlacement;
   defaultPrompt: string;
   ocrPrompt: string;
 }
@@ -20,6 +23,7 @@ export const DEFAULT_SETTINGS: VLMVisionSettings = {
   maxImagePx: 1280,
   logNotePath: "剪貼簿圖片筆記.md",
   attachmentsFolder: "附件",
+  defaultPlacement: "tab",
   defaultPrompt:
     "請用簡潔香港廣東話分析呢張圖：先用一句總結主題，再列出 3-5 個重點（如有重要文字或數據請一併抽出），最後加一句建議行動。",
   ocrPrompt:
@@ -57,6 +61,21 @@ export class VLMVisionSettingTab extends PluginSettingTab {
     containerEl.empty();
 
     containerEl.createEl("h2", { text: "Local VLM Vision 設定" });
+
+    new Setting(containerEl)
+      .setName("預設開啟版面位置")
+      .setDesc("點擊左側眼睛圖示時，預設喺主視窗分頁（寬螢幕三欄）、右側邊欄定係獨立視窗打開。")
+      .addDropdown((dd) =>
+        dd
+          .addOption("tab", "主視窗分頁（寬螢幕三欄）")
+          .addOption("sidebar", "右側邊欄（直式）")
+          .addOption("window", "獨立浮動視窗")
+          .setValue(this.plugin.settings.defaultPlacement)
+          .onChange(async (value) => {
+            this.plugin.settings.defaultPlacement = value as DefaultPlacement;
+            await this.plugin.saveSettings();
+          })
+      );
 
     new Setting(containerEl)
       .setName("快速套用後端預設")
