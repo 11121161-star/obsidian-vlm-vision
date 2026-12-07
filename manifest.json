@@ -1,0 +1,10 @@
+{
+  "id": "obsidian-vlm-vision",
+  "name": "Local VLM Vision",
+  "version": "0.1.0",
+  "minAppVersion": "1.5.0",
+  "description": "Analyze vault images, screenshots, and clipboard images locally with OpenAI-compatible Vision-Language Models (llama-swap, mlx-vlm, LM Studio, OMLX).",
+  "author": "Vincent Li",
+  "authorUrl": "https://github.com/11121161-star",
+  "isDesktopOnly": true
+}
