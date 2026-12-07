@@ -1,13 +1,23 @@
-import { ItemView, MarkdownRenderer, MarkdownView, Notice, TFile, WorkspaceLeaf } from "obsidian";
+import {
+  FileSystemAdapter,
+  ItemView,
+  MarkdownRenderer,
+  MarkdownView,
+  Notice,
+  TFile,
+  WorkspaceLeaf,
+} from "obsidian";
 import * as os from "os";
 import * as path from "path";
 import type LocalVLMVisionPlugin from "./main";
+import { findAgyBinary, runAgyVision, runAppleVisionOCR } from "./local-engines";
 import {
   MacImageEntry,
   MacSearchScope,
   readMacImageForBrowser,
   searchMacImages,
 } from "./mac-search";
+import type { VisionEngine } from "./settings";
 import { fetchModels, resizeImageBufferToDataUrl, streamVisionCompletion } from "./vlm-client";
 
 export const VIEW_TYPE_VLM_VISION = "vlm-vision-view";
@@ -58,6 +68,7 @@ export class VLMVisionView extends ItemView {
 
   private rootEl!: HTMLElement;
   private healthEl!: HTMLElement;
+  private engineSelectEl!: HTMLSelectElement;
   private modelSelectEl!: HTMLSelectElement;
   private vaultTabBtn!: HTMLButtonElement;
   private macTabBtn!: HTMLButtonElement;
@@ -104,6 +115,17 @@ export class VLMVisionView extends ItemView {
     this.healthEl = leftMeta.createSpan({ cls: "vlm-health", text: "檢查連線中..." });
 
     const modelWrap = leftMeta.createDiv({ cls: "vlm-model-row" });
+    this.engineSelectEl = modelWrap.createEl("select", { cls: "vlm-model-select" });
+    this.engineSelectEl.createEl("option", { value: "agy", text: "⚡ Antigravity Vision (agy)" });
+    this.engineSelectEl.createEl("option", { value: "apple-ocr", text: "🍎 Apple 離線 OCR" });
+    this.engineSelectEl.createEl("option", { value: "openai", text: "🔌 本地 VLM Server" });
+    this.engineSelectEl.value = this.plugin.settings.engine;
+    this.engineSelectEl.addEventListener("change", async () => {
+      this.plugin.settings.engine = this.engineSelectEl.value as VisionEngine;
+      await this.plugin.saveSettings();
+      void this.refreshHealth();
+    });
+
     this.modelSelectEl = modelWrap.createEl("select", { cls: "vlm-model-select" });
     this.modelSelectEl.addEventListener("change", async () => {
       this.plugin.settings.model = this.modelSelectEl.value;
@@ -378,8 +400,32 @@ export class VLMVisionView extends ItemView {
   }
 
   async refreshHealth(): Promise<void> {
-    this.healthEl.setText("檢查中...");
+    const engine = this.plugin.settings.engine;
+    this.engineSelectEl.value = engine;
     this.healthEl.removeClass("vlm-online", "vlm-offline");
+
+    if (engine === "agy") {
+      this.modelSelectEl.addClass("vlm-hidden");
+      const bin = findAgyBinary();
+      if (bin) {
+        this.healthEl.setText("● 就緒 (Antigravity CLI Vision)");
+        this.healthEl.addClass("vlm-online");
+      } else {
+        this.healthEl.setText("● 未找到 agy CLI");
+        this.healthEl.addClass("vlm-offline");
+      }
+      return;
+    }
+
+    if (engine === "apple-ocr") {
+      this.modelSelectEl.addClass("vlm-hidden");
+      this.healthEl.setText("● 就緒 (Apple Vision 離線 OCR)");
+      this.healthEl.addClass("vlm-online");
+      return;
+    }
+
+    this.modelSelectEl.removeClass("vlm-hidden");
+    this.healthEl.setText("檢查中...");
     const res = await fetchModels(this.plugin.settings.baseUrl, this.plugin.settings.apiKey);
     this.modelSelectEl.empty();
 
@@ -579,38 +625,19 @@ export class VLMVisionView extends ItemView {
 
     const controller = new AbortController();
     this.abortController = controller;
+    const engine = this.plugin.settings.engine;
 
     try {
-      let buf: ArrayBuffer;
-      let mimeType: string;
-      let labelName: string;
-      let sizeBytes: number;
-      let renderSourcePath = "";
-
+      const renderSourcePath = this.selected.kind === "vault" ? this.selected.file.path : "";
+      let absImagePath = "";
       if (this.selected.kind === "vault") {
-        const f = this.selected.file;
-        buf = await this.app.vault.readBinary(f);
-        mimeType = guessMime(f.extension);
-        labelName = f.name;
-        sizeBytes = f.stat.size;
-        renderSourcePath = f.path;
+        const adapter = this.app.vault.adapter;
+        if (adapter instanceof FileSystemAdapter) {
+          absImagePath = adapter.getFullPath(this.selected.file.path);
+        }
       } else {
-        const e = this.selected.entry;
-        const loaded = await readMacImageForBrowser(e.path);
-        buf = loaded.buffer;
-        mimeType = loaded.mimeType;
-        labelName = e.name;
-        sizeBytes = e.size;
+        absImagePath = this.selected.entry.path;
       }
-
-      const { dataUrl, width, height } = await resizeImageBufferToDataUrl(
-        buf,
-        mimeType,
-        this.plugin.settings.maxImagePx
-      );
-      const kb = Math.max(1, Math.round(sizeBytes / 1024));
-      this.metaEl.setText(`${labelName}  |  ${width}×${height} px  |  ${kb} KB`);
-      this.statusEl.setText(`分析中 (${this.plugin.settings.model})...`);
 
       let renderTimer: number | null = null;
       const scheduleRender = () => {
@@ -628,18 +655,68 @@ export class VLMVisionView extends ItemView {
         }, 80);
       };
 
-      const full = await streamVisionCompletion({
-        baseUrl: this.plugin.settings.baseUrl,
-        model: this.plugin.settings.model,
-        apiKey: this.plugin.settings.apiKey,
-        prompt,
-        imageDataUrl: dataUrl,
-        signal: controller.signal,
-        onToken: (tok) => {
-          this.lastOutput += tok;
-          scheduleRender();
-        },
-      });
+      let full = "";
+      let engineLabel = this.plugin.settings.model;
+
+      if (engine === "apple-ocr") {
+        engineLabel = "Apple Vision OCR";
+        this.statusEl.setText("正在用 Apple Vision 離線抽字...");
+        full = await runAppleVisionOCR({ imagePath: absImagePath, signal: controller.signal });
+      } else if (engine === "agy") {
+        engineLabel = "Antigravity Vision (agy)";
+        this.statusEl.setText("正在用 Antigravity Vision 分析圖片...");
+        full = await runAgyVision({
+          imagePath: absImagePath,
+          prompt,
+          signal: controller.signal,
+          onToken: (tok) => {
+            this.lastOutput += tok;
+            scheduleRender();
+          },
+        });
+      } else {
+        let buf: ArrayBuffer;
+        let mimeType: string;
+        let labelName: string;
+        let sizeBytes: number;
+
+        if (this.selected.kind === "vault") {
+          const f = this.selected.file;
+          buf = await this.app.vault.readBinary(f);
+          mimeType = guessMime(f.extension);
+          labelName = f.name;
+          sizeBytes = f.stat.size;
+        } else {
+          const e = this.selected.entry;
+          const loaded = await readMacImageForBrowser(e.path);
+          buf = loaded.buffer;
+          mimeType = loaded.mimeType;
+          labelName = e.name;
+          sizeBytes = e.size;
+        }
+
+        const { dataUrl, width, height } = await resizeImageBufferToDataUrl(
+          buf,
+          mimeType,
+          this.plugin.settings.maxImagePx
+        );
+        const kb = Math.max(1, Math.round(sizeBytes / 1024));
+        this.metaEl.setText(`${labelName}  |  ${width}×${height} px  |  ${kb} KB`);
+        this.statusEl.setText(`分析中 (${this.plugin.settings.model})...`);
+
+        full = await streamVisionCompletion({
+          baseUrl: this.plugin.settings.baseUrl,
+          model: this.plugin.settings.model,
+          apiKey: this.plugin.settings.apiKey,
+          prompt,
+          imageDataUrl: dataUrl,
+          signal: controller.signal,
+          onToken: (tok) => {
+            this.lastOutput += tok;
+            scheduleRender();
+          },
+        });
+      }
 
       if (renderTimer !== null) window.clearTimeout(renderTimer);
       this.lastOutput = full.trim();
@@ -651,7 +728,7 @@ export class VLMVisionView extends ItemView {
         renderSourcePath,
         this
       );
-      this.statusEl.setText(`完成 (${this.plugin.settings.model} · ${this.lastOutput.length} 字)`);
+      this.statusEl.setText(`完成 (${engineLabel} · ${this.lastOutput.length} 字)`);
     } catch (err) {
       if (controller.signal.aborted) {
         this.statusEl.setText("已取消分析");

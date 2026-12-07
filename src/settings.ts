@@ -3,8 +3,10 @@ import type LocalVLMVisionPlugin from "./main";
 import { fetchModels } from "./vlm-client";
 
 export type DefaultPlacement = "tab" | "sidebar" | "window";
+export type VisionEngine = "agy" | "openai" | "apple-ocr";
 
 export interface VLMVisionSettings {
+  engine: VisionEngine;
   baseUrl: string;
   model: string;
   apiKey: string;
@@ -17,6 +19,7 @@ export interface VLMVisionSettings {
 }
 
 export const DEFAULT_SETTINGS: VLMVisionSettings = {
+  engine: "agy",
   baseUrl: "http://localhost:8080/v1",
   model: "qwen-8b-fast",
   apiKey: "",
@@ -61,6 +64,21 @@ export class VLMVisionSettingTab extends PluginSettingTab {
     containerEl.empty();
 
     containerEl.createEl("h2", { text: "Local VLM Vision 設定" });
+
+    new Setting(containerEl)
+      .setName("分析引擎 (Vision Engine)")
+      .setDesc("預設使用 Antigravity Vision (agy CLI) 免架設本地模型；亦可隨時切換 Apple 離線 OCR 或本地 VLM 伺服器。")
+      .addDropdown((dd) =>
+        dd
+          .addOption("agy", "⚡ Antigravity Vision (agy CLI — 推薦)")
+          .addOption("apple-ocr", "🍎 Apple Vision 離線 OCR (秒抽字)")
+          .addOption("openai", "🔌 本地 VLM Server (mlx-vlm / LM Studio / OMLX)")
+          .setValue(this.plugin.settings.engine)
+          .onChange(async (value) => {
+            this.plugin.settings.engine = value as VisionEngine;
+            await this.plugin.saveSettings();
+          })
+      );
 
     new Setting(containerEl)
       .setName("預設開啟版面位置")

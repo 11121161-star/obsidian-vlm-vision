@@ -119,7 +119,21 @@ export async function streamVisionCompletion(params: {
 
     if (!resp.ok) {
       const errText = await resp.text();
-      throw new Error(`HTTP ${resp.status}: ${errText.slice(0, 300)}`);
+      let detail = errText.slice(0, 300);
+      try {
+        const parsed = JSON.parse(errText);
+        if (parsed?.error?.message) {
+          detail = String(parsed.error.message);
+        }
+      } catch {
+        // keep raw text
+      }
+      const httpErr = new Error(
+        `本地伺服器回報 HTTP ${resp.status}：${detail}\n` +
+          `（提示：請確認 ${params.baseUrl} 載入咗支援圖片嘅 Vision 模型，或者直接喺頂部切換去「Antigravity Vision (agy)」即時使用）`
+      );
+      (httpErr as Error & { isHttpError?: boolean }).isHttpError = true;
+      throw httpErr;
     }
 
     const contentType = resp.headers.get("content-type") || "";
@@ -161,21 +175,38 @@ export async function streamVisionCompletion(params: {
     }
     return full;
   } catch (err) {
-    if (params.signal.aborted) {
+    if (params.signal.aborted || (err as Error & { isHttpError?: boolean })?.isHttpError) {
       throw err;
     }
-    // Fallback to Obsidian's CORS-free requestUrl (non-stream)
+    // Only fall back to Obsidian's CORS-free requestUrl on network/CORS errors (not HTTP 4xx/5xx)
     const fallbackBody = { ...body, stream: false };
-    const resp = await requestUrl({
-      url,
-      method: "POST",
-      headers,
-      body: JSON.stringify(fallbackBody),
-    });
-    const text = String(resp.json?.choices?.[0]?.message?.content ?? "");
-    if (text) {
-      params.onToken(text);
+    try {
+      const resp = await requestUrl({
+        url,
+        method: "POST",
+        headers,
+        body: JSON.stringify(fallbackBody),
+        throw: false,
+      });
+      if (resp.status >= 400) {
+        let detail = resp.text.slice(0, 300);
+        try {
+          if (resp.json?.error?.message) detail = String(resp.json.error.message);
+        } catch {
+          // ignore
+        }
+        throw new Error(
+          `本地伺服器回報 HTTP ${resp.status}：${detail}\n` +
+            `（提示：請確認 ${params.baseUrl} 載入咗支援圖片嘅 Vision 模型，或者直接喺頂部切換去「Antigravity Vision (agy)」）`
+        );
+      }
+      const text = String(resp.json?.choices?.[0]?.message?.content ?? "");
+      if (text) {
+        params.onToken(text);
+      }
+      return text;
+    } catch (fallbackErr) {
+      throw fallbackErr instanceof Error ? fallbackErr : new Error(String(fallbackErr));
     }
-    return text;
   }
 }
